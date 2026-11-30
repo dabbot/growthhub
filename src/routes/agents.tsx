@@ -10,7 +10,7 @@ import { Panel } from "@/components/dashboard/Panel";
 import { DataBadge } from "@/components/dashboard/DataBadge";
 import { pageHead } from "@/components/dashboard/Meta";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useCompany, type CompanyKey } from "@/lib/company";
+import { useCompany } from "@/lib/company";
 import { AGENTS, agentByKey, mergeAssignments, type AgentDef, type Assignment } from "@/lib/agents";
 import {
   getAgentWorkspace,
@@ -130,15 +130,18 @@ async function downloadPdf(o: AgentOutputRow) {
 }
 
 function AgentsPage() {
-  const { company } = useCompany();
+  const { current } = useCompany();
+  const company = current?.id ?? "";
+  const who = useMemo(() => ({ name: current?.name ?? "the company", product: current?.one_liner || current?.sector || "its products", customer: "its target customers" }), [current]);
   const qc = useQueryClient();
   const [open, setOpen] = useState<AgentDef | null>(null);
   const [preview, setPreview] = useState<AgentOutputRow | null>(null);
   const q = useQuery({
     queryKey: ["agents", company],
     queryFn: () => getAgentWorkspace({ data: { company } }),
+    enabled: !!company,
   });
-  const assignments = useMemo(() => mergeAssignments(company, q.data?.overrides ?? []), [company, q.data]);
+  const assignments = useMemo(() => mergeAssignments(who, q.data?.overrides ?? []), [who, q.data]);
   const outputs = q.data?.outputs ?? [];
   const cgo = AGENTS[0]!;
   const reports = AGENTS.filter((a) => a.reportsTo === "cgo");
@@ -375,7 +378,7 @@ function AgentDetail({
   refresh,
 }: {
   agent: AgentDef;
-  company: CompanyKey;
+  company: string;
   assignments: Assignment[];
   outputs: AgentOutputRow[];
   refresh: () => void;
@@ -431,7 +434,7 @@ function AssignmentCard({
   startEditing = false,
 }: {
   a: Assignment;
-  company: CompanyKey;
+  company: string;
   outputs: AgentOutputRow[];
   refresh: () => void;
   startEditing?: boolean;

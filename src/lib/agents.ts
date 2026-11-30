@@ -1,5 +1,3 @@
-import { BRAND } from "./brand";
-import type { CompanyKey } from "./company";
 
 export type AgentKey =
   | "cgo"
@@ -104,12 +102,10 @@ export type Assignment = {
   custom?: boolean;
 };
 
-const CTX: Record<CompanyKey, { name: string; product: string; customer: string }> = {
-  [BRAND.key]: { name: BRAND.name, product: BRAND.product, customer: BRAND.customer },
-};
+/** The real company the agents work for (an onboarded company, never demo data). */
+export type AgentCompany = { name: string; product: string; customer: string };
 
-export function defaultAssignments(company: CompanyKey): Assignment[] {
-  const c = CTX[company];
+export function defaultAssignments(c: AgentCompany): Assignment[] {
   const a = (agent: AgentKey, key: string, title: string, brief: string): Assignment => ({
     key: `${agent}-${key}`,
     agent,
@@ -162,7 +158,7 @@ export type AssignmentOverride = {
   removed: boolean;
 };
 
-export function mergeAssignments(company: CompanyKey, overrides: AssignmentOverride[]): Assignment[] {
+export function mergeAssignments(company: AgentCompany, overrides: AssignmentOverride[]): Assignment[] {
   const byKey = new Map(overrides.map((o) => [o.assignment_key, o]));
   const base = defaultAssignments(company);
   const out: Assignment[] = [];
@@ -186,4 +182,3 @@ export function mergeAssignments(company: CompanyKey, overrides: AssignmentOverr
   return out;
 }
 
-export const COMPANY_NAME: Record<CompanyKey, string> = { [BRAND.key]: BRAND.name };

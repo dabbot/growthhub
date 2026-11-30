@@ -1,9 +1,9 @@
 /**
- * The dashboard sections every company gets.
+ * Candidate dashboard sections, selected for relevance and distinct depth.
  *
  * When a company is added, the builder renames each section to fit that business
- * (a lending app's "Customer Universe" becomes "Borrower Universe"), drops sections
- * that do not apply, and generates the content for the rest. Client-safe.
+ * (a lending app's "Customer Universe" becomes "Borrower Universe") and adapts
+ * only useful, non-overlapping sections to the industry. Client-safe.
  */
 export type SectionDef = { key: string; path: string; label: string; intent: string };
 
@@ -35,6 +35,39 @@ export const SECTIONS: SectionDef[] = [
 export const sectionByPath = (path: string) => SECTIONS.find((s) => s.path === path);
 
 export type SectionMapEntry = { key: string; label: string; include: boolean; angle: string };
+
+/**
+ * GrowthHub's core product: these sections are always built for every company
+ * (adapted to its industry), however the relevance review scores them.
+ */
+export const CORE_SECTION_KEYS = ["competitors", "marketing", "aso", "playbook", "experiments", "campaigns", "agents"] as const;
+export const isCoreSection = (key: string) => (CORE_SECTION_KEYS as readonly string[]).includes(key);
+
+/**
+ * Meta/narrative sections that may be dropped when they add nothing new. Every
+ * other candidate is a real analysis (market, personas, budget, unit economics…)
+ * and is always built, adapted to the industry.
+ */
+export const OPTIONAL_SECTION_KEYS = ["story", "ask", "variance", "upload"] as const;
+export const isKeptSection = (key: string) => !(OPTIONAL_SECTION_KEYS as readonly string[]).includes(key);
+
+/** Analysis sections are always kept; optional meta sections only when the selection includes them. */
+export function industrySectionMap(entries: SectionMapEntry[], sector: string): SectionMapEntry[] {
+  return SECTIONS.flatMap((section) => {
+    const entry = entries.find((candidate) => candidate.key === section.key && (candidate.include || isKeptSection(section.key)));
+    if (!entry && !isKeptSection(section.key)) return [];
+    return {
+      key: section.key,
+      label: entry?.label.trim() || `${sector} · ${section.label}`,
+      include: true,
+      angle: entry?.angle.trim() || `For the ${sector} industry: ${section.intent}`,
+    };
+  });
+}
+
+export function selectedSections(entries: SectionMapEntry[]) {
+  return SECTIONS.filter((section) => entries.some((entry) => entry.key === section.key && entry.include));
+}
 
 export type SectionContent = {
   title: string;

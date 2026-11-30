@@ -23,3 +23,21 @@ export function aiHeaders(): Record<string, string> {
 
 export const aiModel = () => process.env["AI_MODEL"] || "gpt-5";
 export const aiImageModel = () => process.env["AI_IMAGE_MODEL"] || "gpt-image-1";
+
+/**
+ * OpenAI-compatible POST to `${AI_BASE_URL}<path>`. Fills in the configured text or
+ * image model when the body has none, so callers only send the payload.
+ */
+export async function aiFetch(
+  path: "/responses" | "/chat/completions" | "/images/generations",
+  body: Record<string, unknown>,
+  init?: { signal?: AbortSignal },
+): Promise<Response> {
+  const model = body["model"] ?? (path === "/images/generations" ? aiImageModel() : aiModel());
+  return fetch(`${aiBaseUrl()}${path}`, {
+    method: "POST",
+    headers: aiHeaders(),
+    body: JSON.stringify({ ...body, model }),
+    ...(init?.signal ? { signal: init.signal } : {}),
+  });
+}

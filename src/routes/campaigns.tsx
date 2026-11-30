@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useSuspenseQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Loader2, Rocket, Trash2, Sparkles, Plug, CheckCircle2 } from "lucide-react";
-import { dashboardQueryOptions } from "@/lib/dashboard-query";
+import { useCompany } from "@/lib/company";
 import {
   getCampaignWorkspace,
+  getCampaignKit,
   generateCampaigns,
   launchCampaign,
   deleteCampaign,
@@ -51,32 +52,50 @@ export const Route = createFileRoute("/campaigns")({
 });
 
 function CampaignsPage() {
-  const { data } = useSuspenseQuery(dashboardQueryOptions);
+  const { current } = useCompany();
+  const companyId = current?.id ?? "";
   const qc = useQueryClient();
 
   const fetchWorkspace = useServerFn(getCampaignWorkspace);
+  const fetchKit = useServerFn(getCampaignKit);
   const workspace = useQuery({
-    queryKey: ["campaign-workspace"],
-    queryFn: () => fetchWorkspace(),
+    queryKey: ["campaign-workspace", companyId],
+    queryFn: () => fetchWorkspace({ data: { companyId } }),
+    enabled: !!companyId,
   });
+  const kit = useQuery({
+    queryKey: ["campaign-kit", companyId],
+    queryFn: () => fetchKit({ data: { companyId } }),
+    enabled: !!companyId,
+    staleTime: Infinity,
+  });
+  const data = { personas: kit.data?.audiences ?? [], plays: kit.data?.plays ?? [] };
 
   const runGenerate = useServerFn(generateCampaigns);
   const runLaunch = useServerFn(launchCampaign);
   const runDelete = useServerFn(deleteCampaign);
 
-  const [persona, setPersona] = useState(data.personas[0]?.slug ?? "");
-  const [play, setPlay] = useState(data.plays[0]?.slug ?? "");
+  const [persona, setPersona] = useState("");
+  const [play, setPlay] = useState("");
   const [budget, setBudget] = useState(5000);
-  const [landing, setLanding] = useState("https://example.com");
+  const [landing, setLanding] = useState("");
+  useEffect(() => {
+    if (!kit.data) return;
+    setPersona((v) => (kit.data.audiences.some((a) => a.slug === v) ? v : kit.data.audiences[0]?.slug ?? ""));
+    setPlay((v) => (kit.data.plays.some((p) => p.slug === v) ? v : kit.data.plays[0]?.slug ?? ""));
+    setLanding((v) => v || kit.data.landing || current?.website_url || "");
+  }, [kit.data, current?.website_url]);
+  const currency = kit.data?.currency ?? "INR";
   const [withImage, setWithImage] = useState(true);
 
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ["campaign-workspace"] });
+  const refresh = () => qc.invalidateQueries({ queryKey: ["campaign-workspace", companyId] });
 
   const gen = useMutation({
     mutationFn: () =>
       runGenerate({
         data: {
+          companyId,
           personaSlug: persona,
           playSlug: play,
           dailyBudgetInr: budget,
@@ -139,7 +158,7 @@ function CampaignsPage() {
             >
               {data.personas.map((p) => (
                 <option key={p.slug} value={p.slug}>
-                  {p.name} — {p.size_m}M, {p.penetration_pct}% on Acme
+                  {p.name}{p.size ? ` — ${p.size}` : ""}
                 </option>
               ))}
             </select>
@@ -165,7 +184,7 @@ function CampaignsPage() {
             ) : null}
           </div>
           <div>
-            <Label htmlFor="budget">Daily budget (₹)</Label>
+            <Label htmlFor="budget">Daily budget ({currency})</Label>
             <Input
               id="budget"
               type="number"
@@ -195,9 +214,14 @@ function CampaignsPage() {
           </div>
         </div>
 
+        {kit.isLoading ? (
+          <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" />Working out {current?.name}&rsquo;s audiences and plays from its dashboard…</p>
+        ) : kit.error ? (
+          <p role="alert" className="mt-3 text-xs text-destructive">{(kit.error as Error).message} <button className="underline" onClick={() => void kit.refetch()}>Try again</button></p>
+        ) : null}
         <Button
           className="mt-4"
-          disabled={gen.isPending}
+          disabled={gen.isPending || !persona || !play}
           onClick={() => gen.mutate()}
         >
           {gen.isPending ? (
@@ -231,8 +255,8 @@ function CampaignsPage() {
                 <header className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
-                      {c.platform === "google" ? "Google Search" : "Meta feed"} · ₹
-                      {Number(c.daily_budget_inr).toLocaleString("en-IN")} a day
+                      {c.platform === "google" ? "Google Search" : "Meta feed"} · {currency}{" "}
+                      {Number(c.daily_budget_inr).toLocaleString()} a day
                     </p>
                     <h3 className="text-sm font-semibold">{c.name}</h3>
                     <p className="mt-1 text-xs text-muted-foreground">{c.objective}</p>
@@ -454,7 +478,7 @@ function GooglePanel({ google, onChanged }: { google: GoogleState; onChanged: ()
     <Panel
       title="Google Ads"
       eyebrow="Ad account"
-      soWhat="Sign in once with the Google account that owns Acme's ad account. Campaigns are created paused, with a phrase-match keyword set and a responsive search ad."
+      soWhat="Sign in once with the Google account that owns your company's ad account. Campaigns are created paused, with a phrase-match keyword set and a responsive search ad."
     >
       {google?.connected ? (
         <div className="space-y-3 text-sm">
@@ -508,7 +532,7 @@ function GooglePanel({ google, onChanged }: { google: GoogleState; onChanged: ()
           </Button>
           <p className="text-xs text-muted-foreground">
             {google?.configured
-              ? "Sign in with the Google account that has access to Acme's ad account, then pick the account to use."
+              ? "Sign in with the Google account that has access to your company's ad account, then pick the account to use."
               : "First time here: add your Google app details once, then everyone just clicks connect."}
           </p>
           {google?.configured ? (

@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 import { agentByKey } from "./agents";
-import type { CompanyKey } from "./company";
 import { runAssignment, type DelegatedTask } from "./agents.functions";
 
 /** Safety cap on automatic runs in one chain, to protect AI credits. */
@@ -16,7 +15,7 @@ type State = {
 };
 
 let state: State = { running: false, current: null, done: 0, queued: 0, failed: 0, log: [] };
-let queue: (DelegatedTask & { company: CompanyKey })[] = [];
+let queue: (DelegatedTask & { company: string })[] = [];
 let stopRequested = false;
 let onChange: (() => void) | null = null;
 const subs = new Set<() => void>();
@@ -41,7 +40,7 @@ export function stopCascade() {
 }
 
 /** Queue hand-offs and work through them one after another. */
-export function enqueueHandoffs(company: CompanyKey, tasks: DelegatedTask[], refresh: () => void) {
+export function enqueueHandoffs(company: string, tasks: DelegatedTask[], refresh: () => void) {
   onChange = refresh;
   const room = MAX_AUTO_RUNS - state.done - queue.length - (state.running ? 1 : 0);
   const add = tasks.slice(0, Math.max(0, room)).map((t) => ({ ...t, company }));

@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { aiBaseUrl, aiHeaders, aiImageModel, aiModel } from "./ai.server";
+import { aiFetch } from "./ai.server";
 import { BRAND } from "./brand";
 
 export const CREATIVE_BUCKET = "campaign-creatives";
@@ -11,28 +11,23 @@ export function admin(): SupabaseClient {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-export async function writeCampaignCopy(prompt: string): Promise<unknown> {
-  const res = await fetch(`${aiBaseUrl()}/chat/completions`, {
-    method: "POST",
-    headers: aiHeaders(),
-    body: JSON.stringify({
-      model: aiModel(),
+export async function writeCampaignCopy(prompt: string, about: string = BRAND.description, system?: string, maxTokens = 4000): Promise<unknown> {
+  const res = await aiFetch("/chat/completions", {
       reasoning_effort: "low",
-      max_completion_tokens: 4000,
+      max_completion_tokens: maxTokens,
       response_format: { type: "json_object" },
       messages: [
         {
           role: "system",
-          content:
-            `You are a performance marketer at ${BRAND.description}. ` +
+          content: system ?? 
+            `You are a performance marketer at ${about}. ` +
             "You write ad campaigns for Google Ads and Meta. Be specific, never generic. " +
             "Never promise guaranteed results, never quote a reward amount or offer that was not given to you, " +
             "never name a competitor brand. Reply with JSON only.",
         },
         { role: "user", content: prompt },
       ],
-    }),
-  });
+    });
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Campaign writer failed [${res.status}]: ${body}`);
@@ -44,11 +39,7 @@ export async function writeCampaignCopy(prompt: string): Promise<unknown> {
 }
 
 export async function renderCreative(prompt: string): Promise<string> {
-  const res = await fetch(`${aiBaseUrl()}/images/generations`, {
-    method: "POST",
-    headers: aiHeaders(),
-    body: JSON.stringify({ model: aiImageModel(), prompt, size: "1024x1024" }),
-  });
+  const res = await aiFetch("/images/generations", { prompt, size: "1024x1024" });
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Creative generation failed [${res.status}]: ${body}`);
@@ -344,4 +335,41 @@ export async function launchMetaCampaign(
   }
 
   return campaignId;
+}
+
+/* ------------------------------ campaign kit ------------------------------ */
+
+export type KitAudience = { slug: string; name: string; who: string; size: string; wants: string; channels: string; message: string; hooks: string };
+export type KitPlay = { slug: string; name: string; rationale: string; lever: string; channel: string; segment: string };
+export type CampaignKit = { audiences: KitAudience[]; plays: KitPlay[]; currency: string; landing: string };
+
+const slugify = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "item";
+
+/** Audiences and plays for THIS company, generated once from its own dashboard and saved on its profile. */
+export async function getCampaignKit(companyId: string, fresh = false): Promise<CampaignKit> {
+  const db = admin();
+  const { data: c } = await db.from("companies").select("name, website_url, profile").eq("id", companyId).maybeSingle();
+  if (!c) throw new Error("This company is not available.");
+  const profile = (c.profile ?? {}) as Record<string, unknown>;
+  const saved = profile["campaign_kit"] as CampaignKit | undefined;
+  if (saved?.audiences?.length && saved.plays?.length && !fresh) return saved;
+  const { companyFacts } = await import("./agents.server");
+  const { facts } = await companyFacts(companyId);
+  const raw = (await writeCampaignCopy(
+    `From this company's dashboard, define the customer audiences and growth plays its paid campaigns should target.
+Return 4-6 audiences and 4-6 plays, specific to this company's industry and market. Use only real industry terms. Do not invent precise counts; "size" is a short qualitative or sourced estimate.
+Reply as JSON exactly: {"currency":"ISO code of the home market","audiences":[{"name":"","who":"","size":"","wants":"","channels":"","message":"","hooks":""}],"plays":[{"name":"","rationale":"","lever":"","channel":"","segment":""}]}
+
+${facts}`,
+    `${c.name}`,
+  )) as { currency?: string; audiences?: Omit<KitAudience, "slug">[]; plays?: Omit<KitPlay, "slug">[] };
+  const kit: CampaignKit = {
+    currency: raw.currency || "INR",
+    landing: (c.website_url as string | null) || "",
+    audiences: (raw.audiences ?? []).filter((a) => a?.name).slice(0, 6).map((a, i) => ({ ...a, slug: `${slugify(a.name)}-${i}` })),
+    plays: (raw.plays ?? []).filter((p) => p?.name).slice(0, 6).map((p, i) => ({ ...p, slug: `${slugify(p.name)}-${i}` })),
+  };
+  if (!kit.audiences.length || !kit.plays.length) throw new Error("Could not work out audiences for this company. Try again.");
+  await db.from("companies").update({ profile: { ...profile, campaign_kit: kit } }).eq("id", companyId);
+  return kit;
 }

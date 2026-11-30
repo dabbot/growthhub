@@ -1,5 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import { BRAND } from "./brand";
 import { z } from "zod";
 import type { AssignmentOverride } from "./agents";
 
@@ -17,17 +16,18 @@ export type DelegatedTask = { key: string; agent: string; title: string; brief: 
 /** How many hand-off hops an automatic chain may take (CGO -> specialist -> next). */
 export const MAX_HANDOFF_DEPTH = 2;
 
-const Company = z.enum([BRAND.key]);
+/** The onboarded company's ID. */
+const Company = z.string().uuid();
 
-async function guard() {
-  const { requireTeamUser } = await import("./require-user.server");
-  return requireTeamUser();
+async function guard(companyId: string) {
+  const { requireCompanyMember } = await import("./company-access.server");
+  return requireCompanyMember(companyId);
 }
 
 export const getAgentWorkspace = createServerFn({ method: "GET" })
   .inputValidator((d: unknown) => z.object({ company: Company }).parse(d))
   .handler(async ({ data }) => {
-    await guard();
+    await guard(data.company);
     const { admin } = await import("./campaigns.server");
     const db = admin();
     const [ov, outs] = await Promise.all([
@@ -61,7 +61,7 @@ export const saveAssignment = createServerFn({ method: "POST" })
     }).parse(d),
   )
   .handler(async ({ data }) => {
-    const user = await guard();
+    const user = await guard(data.company);
     const { admin } = await import("./campaigns.server");
     const { error } = await admin().from("agent_assignments").upsert(
       {
@@ -84,7 +84,7 @@ export const saveAssignment = createServerFn({ method: "POST" })
 export const resetAssignment = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ company: Company, key: z.string().min(1).max(80) }).parse(d))
   .handler(async ({ data }) => {
-    await guard();
+    await guard(data.company);
     const { admin } = await import("./campaigns.server");
     const { error } = await admin()
       .from("agent_assignments")
@@ -108,7 +108,7 @@ export const runAssignment = createServerFn({ method: "POST" })
     }).parse(d),
   )
   .handler(async ({ data }) => {
-    const user = await guard();
+    const user = await guard(data.company);
     const { runAgent } = await import("./agents.server");
     const content = await runAgent(data);
     const { admin } = await import("./campaigns.server");
@@ -129,8 +129,8 @@ export const runAssignment = createServerFn({ method: "POST" })
     const depth = data.depth ?? 0;
     const tasks: DelegatedTask[] = [];
     if (depth < MAX_HANDOFF_DEPTH) {
-      const { delegateFrom } = await import("./agents.server");
-      const found = await delegateFrom(data.company, data.agent, content);
+      const { delegateFrom, companyFacts } = await import("./agents.server");
+      const found = await delegateFrom((await companyFacts(data.company)).name, data.agent, content);
       if (found.length) {
         const stamp = Date.now().toString(36);
         const fromName = (await import("./agents")).agentByKey(data.agent)?.name ?? data.agent;
