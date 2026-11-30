@@ -1,15 +1,23 @@
-import { AGENTS, agentByKey, COMPANY_NAME, type AgentKey } from "./agents";
-import { aiBaseUrl, aiHeaders, aiKey, aiModel } from "./ai.server";
-import type { CompanyKey } from "./company";
+import { AGENTS, agentByKey, type AgentKey } from "./agents";
+import { aiFetch, aiKey } from "./ai.server";
 import { admin } from "./campaigns.server";
 
-async function evidence(): Promise<string> {
-  const { buildEvidencePack } = await import("./analyst.server");
-  const pack = await buildEvidencePack({});
-  return pack.text.slice(0, 40000);
+type CompanyFacts = { name: string; facts: string };
+
+/** The onboarded company's own profile and built dashboard sections — never demo data. */
+export async function companyFacts(companyId: string): Promise<CompanyFacts> {
+  const db = admin();
+  const { data: c } = await db.from("companies").select("name, sector, website_url, profile").eq("id", companyId).maybeSingle();
+  if (!c) throw new Error("This company is not available.");
+  const { data: rows } = await db.from("company_sections").select("section_key, content").eq("company_id", companyId).eq("status", "ready");
+  const { sections: _s, _source, ...profile } = (c.profile ?? {}) as Record<string, unknown>;
+  const parts = [`Company: ${c.name} (${c.sector ?? ""}) ${c.website_url ?? ""}`, `Profile: ${JSON.stringify(profile)}`];
+  for (const r of rows ?? []) parts.push(`### Dashboard section ${r.section_key}\n${JSON.stringify(r.content)}`);
+  if (typeof _source === "string") parts.push(`### What we read from their public pages\n${_source.slice(0, 8000)}`);
+  return { name: c.name as string, facts: parts.join("\n\n").slice(0, 40000) };
 }
 
-async function upstreamOutputs(company: CompanyKey, reads: AgentKey[]): Promise<string> {
+async function upstreamOutputs(company: string, reads: AgentKey[]): Promise<string> {
   if (!reads.length) return "None — you work from the dashboard data only.";
   const { data } = await admin()
     .from("agent_outputs")
@@ -33,7 +41,7 @@ async function upstreamOutputs(company: CompanyKey, reads: AgentKey[]): Promise<
 }
 
 export async function runAgent(input: {
-  company: CompanyKey;
+  company: string;
   agent: string;
   title: string;
   brief: string;
@@ -42,10 +50,8 @@ export async function runAgent(input: {
   if (!aiKey()) throw new Error("AI is not configured. Set AI_API_KEY.");
   const agent = agentByKey(input.agent);
   if (!agent) throw new Error("Unknown agent.");
-  const name = COMPANY_NAME[input.company];
-
-  const [facts, handoffs] = await Promise.all([
-    evidence(),
+  const [{ name, facts }, handoffs] = await Promise.all([
+    companyFacts(input.company),
     upstreamOutputs(input.company, agent.reads),
   ]);
 
@@ -60,7 +66,7 @@ Write a finished, ready-to-execute deliverable in Markdown for the assignment. R
 - Be concrete: named segments, numbers, copy, owners, dates relative to today, success metrics.
 - Use tables and checklists where they help someone act.
 - End with "## Next actions" as a checklist, and "## Hand-off" naming which agent picks up what.
-- No preamble, no questions back. Plain Indian-English business tone, ₹ and Cr/lakh units.`;
+- No preamble, no questions back. Plain business English; use the currency and units of the company's home market.`;
 
   const prompt = `Assignment: ${input.title}
 Brief: ${input.brief}
@@ -72,18 +78,13 @@ ${handoffs}
 ## Dashboard facts for ${name}
 ${facts}`;
 
-  const res = await fetch(`${aiBaseUrl()}/responses`, {
-    method: "POST",
-    headers: aiHeaders(),
-    body: JSON.stringify({
-      model: aiModel(),
+  const res = await aiFetch("/responses", {
       instructions,
       input: prompt,
       reasoning: { effort: "low" },
       store: false,
       stream: true,
-    }),
-  });
+    });
 
   if (!res.ok || !res.body) {
     const text = await res.text();
@@ -126,19 +127,15 @@ ${facts}`;
 export type Delegation = { agent: string; title: string; brief: string; context: string };
 
 /** Turns a CGO deliverable into concrete assignments for the specialist agents. */
-export async function delegateFrom(company: CompanyKey, from: string, output: string): Promise<Delegation[]> {
+export async function delegateFrom(companyName: string, from: string, output: string): Promise<Delegation[]> {
   if (!aiKey()) return [];
   const me = agentByKey(from);
   if (!me) return [];
   const isCgo = from === "cgo";
   const specialists = AGENTS.filter((a) => a.key !== from && a.key !== "cgo");
   const team = specialists.map((a) => `- ${a.key}: ${a.name} — ${a.role}`).join("\n");
-  const res = await fetch(`${aiBaseUrl()}/responses`, {
-    method: "POST",
-    headers: aiHeaders(),
-    body: JSON.stringify({
-      model: aiModel(),
-      instructions: `You are the ${me.name} in ${COMPANY_NAME[company]}'s AI growth team, handing off work after finishing a deliverable. ${isCgo ? "Give each teammate 1-2 concrete assignments that execute your plan. Every teammate below must get at least one." : "Hand off 0-2 concrete follow-up assignments ONLY to teammates whose skills are needed to act on your deliverable (e.g. copy to Content & Creative, campaigns to Performance Marketing, tickets to the Sprint Master). Return an empty list if nothing needs handing off. Never hand work back that you just did."} Titles under 12 words. Briefs 2-4 sentences, specific, with targets from the plan. Context: the bet it serves, budget/target, deadline.\nSpecialists (use these keys exactly):\n${team}`,
+  const res = await aiFetch("/responses", {
+      instructions: `You are the ${me.name} in ${companyName}'s AI growth team, handing off work after finishing a deliverable. ${isCgo ? "Give each teammate 1-2 concrete assignments that execute your plan. Every teammate below must get at least one." : "Hand off 0-2 concrete follow-up assignments ONLY to teammates whose skills are needed to act on your deliverable (e.g. copy to Content & Creative, campaigns to Performance Marketing, tickets to the Sprint Master). Return an empty list if nothing needs handing off. Never hand work back that you just did."} Titles under 12 words. Briefs 2-4 sentences, specific, with targets from the plan. Context: the bet it serves, budget/target, deadline.\nSpecialists (use these keys exactly):\n${team}`,
       input: `My deliverable:\n${output.slice(0, 20000)}`,
       reasoning: { effort: "low" },
       store: false,
@@ -171,8 +168,7 @@ export async function delegateFrom(company: CompanyKey, from: string, output: st
           },
         },
       },
-    }),
-  });
+    });
   if (!res.ok || !res.body) {
     console.error(`Delegation failed [${res.status}]: ${await res.text()}`);
     return [];

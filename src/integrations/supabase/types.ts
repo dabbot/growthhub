@@ -478,6 +478,7 @@ export type Database = {
         Row: {
           ad_variants: Json
           audience_note: string | null
+          company_id: string | null
           created_at: string
           creative_brief: string | null
           daily_budget_inr: number
@@ -503,6 +504,7 @@ export type Database = {
         Insert: {
           ad_variants?: Json
           audience_note?: string | null
+          company_id?: string | null
           created_at?: string
           creative_brief?: string | null
           daily_budget_inr?: number
@@ -528,6 +530,7 @@ export type Database = {
         Update: {
           ad_variants?: Json
           audience_note?: string | null
+          company_id?: string | null
           created_at?: string
           creative_brief?: string | null
           daily_budget_inr?: number

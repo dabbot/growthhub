@@ -48,10 +48,30 @@ export type CampaignWorkspace = {
   meta: { connected: boolean; accountId: string | null; accountName: string | null; hasPage: boolean };
 };
 
-export const getCampaignWorkspace = createServerFn({ method: "GET" }).handler(
-  async (): Promise<CampaignWorkspace> => {
-    const { requireTeamUser } = await import("./require-user.server");
-    await requireTeamUser();
+async function member(companyId: string) {
+  const { requireCompanyMember } = await import("./company-access.server");
+  return requireCompanyMember(companyId);
+}
+
+const companyIdOnly = (d: { companyId: string }) => {
+  if (!d?.companyId || !/^[0-9a-f-]{36}$/i.test(d.companyId)) throw new Error("Pick a company first.");
+  return d;
+};
+
+/** Audiences and plays generated from the selected company's own dashboard. */
+export const getCampaignKit = createServerFn({ method: "POST" })
+  .inputValidator((d: { companyId: string; fresh?: boolean }) => ({ ...companyIdOnly(d), fresh: !!d.fresh }))
+  .handler(async ({ data }) => {
+    await member(data.companyId);
+    const { getCampaignKit: kit } = await import("./campaigns.server");
+    return kit(data.companyId, data.fresh);
+  });
+
+export const getCampaignWorkspace = createServerFn({ method: "GET" })
+  .inputValidator(companyIdOnly)
+  .handler(
+  async ({ data: input }): Promise<CampaignWorkspace> => {
+    await member(input.companyId);
     const { admin, signedCreativeUrls } = await import("./campaigns.server");
     const { googleStatus } = await import("./google-ads.server");
     const supabase = admin();
@@ -60,6 +80,7 @@ export const getCampaignWorkspace = createServerFn({ method: "GET" }).handler(
       supabase
         .from("generated_campaigns")
         .select("*")
+        .eq("company_id", input.companyId)
         .order("created_at", { ascending: false })
         .limit(40),
       supabase.from("meta_connection").select("ad_account_id, account_name, page_id").maybeSingle(),
@@ -155,41 +176,41 @@ type Draft = {
 export const generateCampaigns = createServerFn({ method: "POST" })
   .inputValidator(
     (data: {
+      companyId: string;
       personaSlug: string;
       playSlug: string;
       dailyBudgetInr: number;
       landingUrl: string;
       withImage: boolean;
     }) => {
+      companyIdOnly(data);
       if (!data?.personaSlug) throw new Error("Pick an audience first.");
       if (!data?.playSlug) throw new Error("Pick a play first.");
       return data;
     },
   )
   .handler(async ({ data }) => {
-    const { requireTeamUser } = await import("./require-user.server");
-    await requireTeamUser();
-    const { admin, writeCampaignCopy, renderCreative, storeCreative } = await import(
+    await member(data.companyId);
+    const { admin, writeCampaignCopy, renderCreative, storeCreative, getCampaignKit: kitFor } = await import(
       "./campaigns.server"
     );
     const supabase = admin();
-
-    const [{ data: persona }, { data: play }] = await Promise.all([
-      supabase.from("personas").select("*").eq("slug", data.personaSlug).maybeSingle(),
-      supabase.from("plays").select("*").eq("slug", data.playSlug).maybeSingle(),
-    ]);
+    const kit = await kitFor(data.companyId);
+    const persona = kit.audiences.find((a) => a.slug === data.personaSlug);
+    const play = kit.plays.find((p) => p.slug === data.playSlug);
     if (!persona || !play) throw new Error("That audience or play no longer exists.");
+    const { companyFacts } = await import("./agents.server");
+    const { name: companyName, facts } = await companyFacts(data.companyId);
 
-    const prompt = `Write one Google Search campaign and one Meta campaign for Acme.
+    const prompt = `Write one Google Search campaign and one Meta campaign for ${companyName}.
+
+ABOUT THE COMPANY
+${facts.slice(0, 12000)}
 
 AUDIENCE
 Name: ${persona.name}
 Who they are: ${persona.who}
-Size: ${persona.size_m}M people
-Cards they hold: ${persona.primary_issuers}, ${persona.cards_held} cards each
-City tier: ${persona.city_tier}
-Typical monthly card spend: ${persona.typical_spend}
-Relationship with Acme today: ${persona.brand_status} (${persona.penetration_pct}% already on Acme)
+Size: ${persona.size}
 What they want: ${persona.wants}
 Where they are reachable: ${persona.channels}
 Message that works: ${persona.message}
@@ -202,7 +223,7 @@ Lever: ${play.lever}. Channel: ${play.channel}. Segment: ${play.segment}.
 RULES
 - Google headlines: 12 of them, max 30 characters each, no truncation, no ellipsis.
 - Google descriptions: 4 of them, max 90 characters each.
-- Google keywords: 15 phrase-match search terms an Indian user would actually type.
+- Google keywords: 15 phrase-match search terms a customer in this market would actually type.
 - Meta primary texts: 3 of them, 90 to 180 characters, first line must hook.
 - google.ads: EIGHT distinct ready-to-run search ads. Each has "angle" (2-4 words naming the
   distinct idea, e.g. "Missed due date"), 3 headlines (max 30 chars each) and 2 descriptions
@@ -211,7 +232,7 @@ RULES
   (90-180 chars), "headline" (max 40 chars), "description" (max 30 chars). Vary the format
   across them: proof, question, number, story, contrast, social proof, warning, invitation.
 - Meta headlines: 3, max 40 characters. Meta descriptions: 2, max 30 characters.
-- Indian English. Rupee amounts only if the play names one. No competitor names.
+- Plain English for the home market. Money amounts only if the play names one. No competitor names.
 - No guaranteed returns, no fake urgency, no invented reward amounts.
 - creative_brief: one paragraph describing a single still image in the brand's style — clean
   background, one accent colour, one clear subject, generous negative space, no text.
@@ -219,12 +240,12 @@ RULES
 Reply as JSON exactly:
 {"objective":"one line","creative_brief":"...","google":{"name":"...","headlines":[],"descriptions":[],"keywords":[],"negative_keywords":[],"ads":[{"angle":"...","headlines":["","",""],"descriptions":["",""]}]},"meta":{"name":"...","primary_texts":[],"headlines":[],"descriptions":[],"audience":"one line describing who to target","min_age":25,"interests":[],"ads":[{"angle":"...","primary_text":"...","headline":"...","description":"..."}]}}`;
 
-    const draft = (await writeCampaignCopy(prompt)) as Draft;
+    const draft = (await writeCampaignCopy(prompt, companyName)) as Draft;
 
     let imagePath: string | null = null;
     if (data.withImage && draft.creative_brief) {
       const b64 = await renderCreative(
-        `${draft.creative_brief}\n\nPremium fintech advertising still, photographic, square, no text, no logos, no watermarks, clean background with a single accent colour.`,
+        `${draft.creative_brief}\n\nPremium advertising still for this brand, photographic, square, no text, no logos, no watermarks, clean background with a single accent colour.`,
       );
       imagePath = await storeCreative(
         supabase,
@@ -234,6 +255,7 @@ Reply as JSON exactly:
     }
 
     const base = {
+      company_id: data.companyId,
       persona_key: data.personaSlug,
       play_key: data.playSlug,
       objective: draft.objective ?? play.name,
@@ -271,7 +293,6 @@ Reply as JSON exactly:
           targeting: {
             min_age: draft.meta?.min_age ?? 25,
             interests: draft.meta?.interests ?? [],
-            city_tier: persona.city_tier,
           },
           ad_variants: (draft.meta?.ads ?? []).slice(0, 8),
         },
@@ -289,8 +310,6 @@ export const launchCampaign = createServerFn({ method: "POST" })
     return data;
   })
   .handler(async ({ data }) => {
-    const { requireTeamUser } = await import("./require-user.server");
-    await requireTeamUser();
     const {
       admin,
       launchGoogleCampaign,
@@ -304,7 +323,8 @@ export const launchCampaign = createServerFn({ method: "POST" })
       .select("*")
       .eq("id", data.id)
       .maybeSingle();
-    if (!row) throw new Error("That campaign no longer exists.");
+    if (!row || !row.company_id) throw new Error("That campaign no longer exists.");
+    await member(row.company_id);
     if (row.status === "launched") throw new Error("This one is already in the ad account.");
 
     let externalId = "";
@@ -381,9 +401,10 @@ export const deleteCampaign = createServerFn({ method: "POST" })
     return data;
   })
   .handler(async ({ data }) => {
-    const { requireTeamUser } = await import("./require-user.server");
-    await requireTeamUser();
     const { admin } = await import("./campaigns.server");
+    const { data: row } = await admin().from("generated_campaigns").select("company_id").eq("id", data.id).maybeSingle();
+    if (!row?.company_id) throw new Error("That campaign no longer exists.");
+    await member(row.company_id);
     await admin().from("generated_campaigns").delete().eq("id", data.id);
     return { ok: true };
   });
