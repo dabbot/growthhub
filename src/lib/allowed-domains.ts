@@ -4,7 +4,7 @@
  * and add their company. Optional VITE_ALLOWED_EMAILS lists individual
  * addresses outside those domains.
  *
- * With nothing set, nobody can sign in: the dashboard fails closed.
+ * With nothing set, anyone with a valid email can sign in (same as "*").
  */
 const list = (value: unknown) =>
   String(value ?? "")
@@ -12,7 +12,8 @@ const list = (value: unknown) =>
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
 
-export const ALLOWED_DOMAINS: readonly string[] = list(import.meta.env["VITE_ALLOWED_EMAIL_DOMAINS"]);
+// Defaults to "*" (anyone with a valid email) when the variable is not set.
+export const ALLOWED_DOMAINS: readonly string[] = list(import.meta.env["VITE_ALLOWED_EMAIL_DOMAINS"] || "*");
 export const ALLOWED_EMAILS: readonly string[] = list(import.meta.env["VITE_ALLOWED_EMAILS"]);
 
 const OPEN = ALLOWED_DOMAINS.includes("*");
