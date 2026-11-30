@@ -9,7 +9,7 @@
 import { aiFetch, aiKey } from "./ai.server";
 import { admin } from "./campaigns.server";
 import { SECTIONS, industrySectionMap, type SectionMapEntry, type SectionContent } from "./sections";
-import { reviewedDashboard, type EditorialSection } from "./dashboard-editorial";
+import { isQuantitative, reviewedDashboard, type EditorialSection } from "./dashboard-editorial";
 
 /** AI is rate limited or out of credit: stop for now, resume later. */
 export class PauseError extends Error {}
@@ -279,10 +279,12 @@ async function buildSection(c: CompanyRow, key: string, previous: EditorialSecti
   if (!def) throw new Error("Unknown dashboard section.");
   const map = c.section_map.find((s) => s.key === key);
   const { sections: _sections, _source, ...profile } = c.profile;
-  return aiJson<SectionContent>(
-    `You build one section of a growth dashboard for a specific company. Be concrete and quantitative. Rules:
-- Only include metrics that directly answer this section's distinct decision. No minimum metrics, rows or bullets. Never use the website's advertised starting rate as filler in market, experiments or channel analysis. Badge each: "reported" only if in source data; "derived" only if calculated from reported numbers; otherwise "modelled". Put source or assumption in note.
-- Use a table only if it adds distinct, actionable depth. Do not invent competitor figures, customer counts or operational baselines to populate it.
+  const ask = (extra: string) => aiJson<SectionContent>(
+    extra + `You build one section of a growth dashboard for a specific company. Be concrete and quantitative. Rules:
+- 3-6 metrics, each a real number with units (counts, ₹/$ amounts, %, multiples) — never "unknown", "TBD" or a definition. Where the source lacks a number, give your best estimate from well-known public industry data and reasonable assumptions. Badge each: "reported" if it appears in the source data or is a well-known public fact; "derived" if calculated from reported numbers; otherwise "modelled". Put the source or assumption in note.
+- A table with 4-10 rows of concrete figures, names or estimates that make the section actionable (e.g. segments with sizes, channels with costs, rivals with scale). Never write a methodology, framework or list of evidence still needed — do the estimate instead and label it modelled.
+- 3-6 bullets: concrete, named actions or insights with numbers where possible.
+- Never use the website's advertised starting rate as filler in market, experiments or channel analysis.
 - Concrete actions or insights not already covered by other sections. Reference another section briefly instead of copying its figures, caveats, recommendations or table.
 - Treat previously covered metrics and themes below as owned by those sections. This section must add a genuinely different decision, analysis and deliverable.
 - why_it_matters: one plain-language sentence for a busy executive.
@@ -292,6 +294,9 @@ async function buildSection(c: CompanyRow, key: string, previous: EditorialSecti
     "dashboard_section",
     SECTION_SCHEMA,
   );
+  const first = await ask("");
+  if (isQuantitative(first)) return first;
+  return ask("Your previous answer had too few real numbers. Give actual numeric estimates, not definitions or unknowns. ");
 }
 
 /** Reassess the actual drafts, not just their labels, as one coherent dashboard. */
@@ -301,7 +306,7 @@ async function editDashboard(c: CompanyRow) {
   if (error || !rows?.length) throw new Error("No completed sections are available for review. Rebuild the dashboard to try again.");
   const drafts: EditorialSection[] = rows.map((row) => ({ key: row.section_key, content: row.content as SectionContent }));
   const review = await aiJson<{ sections: EditorialSection[] }>(
-    `You are the final editor of a company growth dashboard. Review ALL drafts together and return EVERY draft analysis section, rewritten so each has a distinct purpose and its own depth; never remove an analysis section. Only the optional meta sections story, ask, variance and upload may be removed, when they merely restate the dashboard. Where sections overlap, keep the shared material in the strongest home and give the other section its own distinct angle instead of deleting it. Preserve useful evidence and explicit assumptions, never fabricate new reported facts. Rewrite retained content for distinct purpose, not just different wording. Every advertised fact or rate (e.g. an advertised starting interest rate) should have ONE primary home, normally the offer/trust audit; remove its repeated appearances from unrelated metrics, headlines, tables, summaries and caveats. Repeat a number only when essential to a genuinely different calculation, and explain why. Remove arbitrary filler counts and speculative precision. Metrics, table and bullets may be empty if unnecessary. Keep source provenance and reported/derived/modelled badges honest. Return only keys from the drafts; use industry-specific titles. Maintain useful decision-making depth rather than merely shortening everything.`,
+    `You are the final editor of a company growth dashboard. Review ALL drafts together and return EVERY draft analysis section, rewritten so each has a distinct purpose and its own depth; never remove an analysis section. Only the optional meta sections story, ask, variance and upload may be removed, when they merely restate the dashboard. Where sections overlap, keep the shared material in the strongest home and give the other section its own distinct angle instead of deleting it. Preserve useful evidence and explicit assumptions, never fabricate new reported facts. Rewrite retained content for distinct purpose, not just different wording. Every advertised fact or rate (e.g. an advertised starting interest rate) should have ONE primary home, normally the offer/trust audit; remove its repeated appearances from unrelated metrics, headlines, tables, summaries and caveats. Repeat a number only when essential to a genuinely different calculation, and explain why. Keep every section quantitative: each must keep 3-6 numeric metrics and a table of concrete figures; never replace estimates with methodology or 'unknown'. Keep source provenance and reported/derived/modelled badges honest. Return only keys from the drafts; use industry-specific titles. Maintain useful decision-making depth rather than merely shortening everything.`,
     `Company: ${c.name}\nProfile: ${JSON.stringify(c.profile)}\n\nDrafts:\n${JSON.stringify(drafts)}`,
     "dashboard_editorial_review",
     { type: "object", additionalProperties: false, required: ["sections"], properties: { sections: { type: "array", items: { type: "object", additionalProperties: false, required: ["key", "content"], properties: { key: { type: "string", enum: drafts.map((draft) => draft.key) }, content: SECTION_SCHEMA } } } } },

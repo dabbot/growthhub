@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reviewedDashboard, type EditorialSection } from "./dashboard-editorial";
+import { isQuantitative, reviewedDashboard, type EditorialSection } from "./dashboard-editorial";
 import type { SectionContent } from "./sections";
 
 const content: SectionContent = { title: "Sample section", headline: "", summary: "", metrics: [], table: { title: "", columns: [], rows: [] }, bullets: [], why_it_matters: "" };
@@ -25,5 +25,17 @@ describe("Dashboard editorial review", () => {
   it("rejects empty or invented review output before saved data is replaced", () => {
     expect(() => reviewedDashboard([{ key: "market", content }], [], map, "Retail")).toThrow();
     expect(() => reviewedDashboard([{ key: "market", content }], [{ key: "made-up", content }], map, "Retail")).toThrow();
+  });
+  it("treats a section without numeric metrics (a methodology, 'unknown') as not useful", () => {
+    const metric = (value: string) => ({ label: "x", value, badge: "modelled" as const, note: "" });
+    expect(isQuantitative({ ...content, metrics: [metric("Unknown"), metric("TBD"), metric("See framework")] })).toBe(false);
+    expect(isQuantitative({ ...content, metrics: [metric("₹4.5 lakh cr"), metric("12%"), metric("3.2 crore")] })).toBe(true);
+  });
+  it("keeps the numeric draft when the editor strips its numbers out", () => {
+    const m = [{ key: "market", label: "market", include: true, angle: "" }];
+    const metric = (value: string) => ({ label: "x", value, badge: "modelled" as const, note: "" });
+    const draft = { key: "market", content: { ...content, metrics: [metric("10"), metric("20%"), metric("₹3 cr")] } };
+    const result = reviewedDashboard([draft], [{ key: "market", content }], m, "Retail");
+    expect(result.sections[0]?.content.metrics).toHaveLength(3);
   });
 });
